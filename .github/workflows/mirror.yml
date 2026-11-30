@@ -15,14 +15,17 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     container: archlinux:base
+    timeout-minutes: 15
     steps:
       - name: Install Arch signature verification tools
         run: |
           pacman -Syu --noconfirm --needed archlinux-keyring github-cli git curl libarchive zstd
           pacman-key --init
           pacman-key --populate archlinux
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Publish unseen firmware
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/mirror.sh
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash tools/mirror.sh
