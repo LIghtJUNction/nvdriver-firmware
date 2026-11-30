@@ -11,3 +11,9 @@ version and checksum that match its GSP ABI.
 
 The firmware remains subject to the NVIDIA Driver License Agreement included in
 each archive. The packaging scripts are available under 0BSD.
+
+The separate AD10x SEC2 scrubber release is produced by
+`tools/bundle-ada-scrubber.py VERSION GENERATED_SOURCE OUTPUT`. Use
+`g_bindata_ksec2GetBinArchiveSecurescrubUcode_AD10X.c` from the matching tag
+of NVIDIA's open kernel modules. The archive includes the original production
+firmware, signing records, source checksum, and NVIDIA MIT license.
