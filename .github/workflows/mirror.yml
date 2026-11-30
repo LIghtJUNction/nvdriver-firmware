@@ -1,0 +1,28 @@
+name: Mirror NVIDIA GSP firmware
+
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-mirror
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Install Arch signature verification tools
+        run: |
+          pacman -Syu --noconfirm --needed archlinux-keyring github-cli git curl libarchive zstd
+          pacman-key --init
+          pacman-key --populate archlinux
+      - uses: actions/checkout@v4
+      - name: Publish unseen firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/mirror.sh
