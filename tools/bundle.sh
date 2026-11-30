@@ -5,12 +5,17 @@ set -euo pipefail
 version=${1:?missing firmware version}
 source_dir=${2:?missing directory containing the firmware and license}
 output_dir=${3:?missing output directory}
+kind=${4:-gsp}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 mkdir -p "$output_dir"
 output_dir=$(realpath "$output_dir")
-asset="nvdriver-gsp-$version.tar.zst"
-
-files=(gsp_ga10x.bin gsp_tu10x.bin NVIDIA-FIRMWARE-LICENSE)
+case "$kind" in
+    gsp) files=(gsp_ga10x.bin gsp_tu10x.bin) ;;
+    ucodes) files=(ucodes_ga10x.bin ucodes_tu10x.bin) ;;
+    *) exit 2 ;;
+esac
+asset="nvdriver-$kind-$version.tar.zst"
+files+=(NVIDIA-FIRMWARE-LICENSE)
 for file in "${files[@]}"; do
     test -s "$source_dir/$file"
 done

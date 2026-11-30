@@ -15,7 +15,23 @@ version=${package#nvidia-utils-}
 version=${version%%-*}
 tag="v$version"
 
-if gh release view "$tag" --repo "$repository" >/dev/null 2>&1; then
+kinds=(gsp ucodes)
+existing=
+release_exists=false
+if existing=$(gh release view "$tag" --repo "$repository" --json assets --jq '.assets[].name' 2>/dev/null); then
+    release_exists=true
+fi
+
+missing=()
+for kind in "${kinds[@]}"; do
+    asset="nvdriver-$kind-$version.tar.zst"
+    for name in "$asset" "$asset.sha256"; do
+        if ! grep -Fxq "$name" <<<"$existing"; then
+            missing+=("$name")
+        fi
+    done
+done
+if (( ${#missing[@]} == 0 )); then
     echo "Firmware $version is already published"
     exit 0
 fi
@@ -29,15 +45,40 @@ fi
 curl "${curl_opts[@]}" "$archive/$package.sig" -o "$work/$package.sig"
 pacman-key --verify "$work/$package.sig" "$work/$package"
 
-for name in gsp_ga10x.bin gsp_tu10x.bin; do
-    bsdtar -xOf "$work/$package" "usr/lib/firmware/nvidia/$version/$name" > "$work/$name"
-done
 bsdtar -xOf "$work/$package" usr/share/licenses/nvidia-utils/LICENSE > "$work/NVIDIA-FIRMWARE-LICENSE"
 
 # Do not publish future source packages if NVIDIA removes the redistribution grant.
 grep -Fq 'Distribute the SOFTWARE provided for use with operating system kernels' "$work/NVIDIA-FIRMWARE-LICENSE"
-bash "$(dirname "$0")/bundle.sh" "$version" "$work" "$work"
-asset="nvdriver-gsp-$version.tar.zst"
-gh release create "$tag" "$work/$asset" "$work/$asset.sha256" \
-    --repo "$repository" --target "$GITHUB_SHA" --title "NVIDIA GSP $version" \
-    --notes "Extracted unchanged from the signed [Arch Linux package]($archive/$package). Includes the NVIDIA Driver License Agreement."
+for kind in "${kinds[@]}"; do
+    asset="nvdriver-$kind-$version.tar.zst"
+    if grep -Fxq "$asset" <<<"$existing" && grep -Fxq "$asset.sha256" <<<"$existing"; then
+        continue
+    fi
+    if grep -Fxq "$asset" <<<"$existing"; then
+        gh release download "$tag" --repo "$repository" --pattern "$asset" --dir "$work"
+        (cd "$work" && sha256sum "$asset" > "$asset.sha256")
+        continue
+    fi
+    for group in ga10x tu10x; do
+        name="${kind}_$group.bin"
+        bsdtar -xOf "$work/$package" "usr/lib/firmware/nvidia/$version/$name" > "$work/$name"
+    done
+    bash "$(dirname "$0")/bundle.sh" "$version" "$work" "$work" "$kind"
+    if grep -Fxq "$asset.sha256" <<<"$existing"; then
+        gh release download "$tag" --repo "$repository" --pattern "$asset.sha256" \
+            --output "$work/$asset.published.sha256"
+        cmp "$work/$asset.published.sha256" "$work/$asset.sha256"
+    fi
+done
+
+uploads=()
+for name in "${missing[@]}"; do
+    uploads+=("$work/$name")
+done
+if "$release_exists"; then
+    gh release upload "$tag" "${uploads[@]}" --repo "$repository"
+else
+    gh release create "$tag" "${uploads[@]}" \
+        --repo "$repository" --target "$GITHUB_SHA" --title "NVIDIA GSP $version" \
+        --notes "Extracted unchanged from the signed [Arch Linux package]($archive/$package). Includes the NVIDIA Driver License Agreement."
+fi
