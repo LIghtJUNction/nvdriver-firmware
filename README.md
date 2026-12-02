@@ -10,6 +10,11 @@ firmware version. It verifies the Arch package signature before extracting files
 and publishes missing assets under the matching version tag. A driver package
 should pin the same release version for both archives and verify their checksums.
 
+The [R580 AUR release](https://github.com/LIghtJUNction/nvdriver-firmware/releases/tag/v580.178.04-aur)
+combines the `580.178.04` GSP images and boot microcode into a single archive.
+Run **Publish R580 firmware for AUR** to build it from the pinned NVIDIA packages.
+The archive contains the extracted firmware and its license notices.
+
 The firmware remains subject to the NVIDIA Driver License Agreement included in
 each archive. The packaging scripts are available under 0BSD.
 
