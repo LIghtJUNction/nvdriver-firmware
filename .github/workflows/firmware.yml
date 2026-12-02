@@ -69,3 +69,27 @@ jobs:
         with:
           name: nvidia-linux-inventory-${{ matrix.shard }}
           path: report
+
+  update-downloads:
+    needs: [catalog, publish]
+    if: ${{ !cancelled() && needs.catalog.result == 'success' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Update README download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/update-downloads.py "$GITHUB_REPOSITORY"
+          if git diff --quiet -- README.md; then
+              exit 0
+          fi
+          git add README.md
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'Refresh the firmware download matrix'
+          git push
