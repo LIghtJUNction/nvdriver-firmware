@@ -27,22 +27,29 @@ def release_assets(repo, tag):
 
 def publish(repo, tag, version, out, names, existing):
     paths = []
+    digests = {}
     for name in names:
         path = out / name
+        digests[name] = f'sha256:{digest(path)}'
         if existing is not None and name in existing:
-            if existing[name] != f'sha256:{digest(path)}':
+            if existing[name] != digests[name]:
                 raise ValueError(f'Published asset differs from this build: {tag}/{name}')
         else:
             paths.append(str(path))
     title = f'NVIDIA Linux firmware {version}'
+    latest = version == os.environ.get('NEWEST_VERSION')
     if existing is None:
         subprocess.run(['gh', 'release', 'create', tag, *paths, '--repo', repo, '--title', title,
-                        '--target', os.environ['GITHUB_SHA'], '--latest=false',
+                        '--target', os.environ['GITHUB_SHA'], f'--latest={str(latest).lower()}',
                         '--notes', 'Firmware from NVIDIA Linux installers. Use the architecture-specific manifest and SHA-256 checksum.'],
                        check=True)
     elif paths:
         subprocess.run(['gh', 'release', 'upload', tag, *paths, '--repo', repo], check=True)
-        subprocess.run(['gh', 'release', 'edit', tag, '--repo', repo, '--title', title], check=True)
+        args = ['gh', 'release', 'edit', tag, '--repo', repo, '--title', title]
+        if latest:
+            args.append('--latest')
+        subprocess.run(args, check=True)
+    return {**(existing or {}), **digests}
 
 
 def process(entry, repo, report):
@@ -65,8 +72,7 @@ def process(entry, repo, report):
                     path = Path(temp)
                     result = bundle(arch, version, path, None)
                     if result['status'] == 'ready':
-                        publish(repo, tag, version, path, names, existing)
-                        existing = release_assets(repo, tag)
+                        existing = publish(repo, tag, version, path, names, existing)
                         result['status'] = 'published'
         except (OSError, ValueError, RuntimeError, ELFError, subprocess.CalledProcessError) as error:
             result = {'version': version, 'architecture': arch, 'status': 'failed', 'error': str(error)}

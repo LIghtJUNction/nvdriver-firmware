@@ -5,12 +5,15 @@
 import argparse
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
+import zlib
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
@@ -21,7 +24,18 @@ ARCHES = ('x86_64', 'aarch64', 'x86')
 VERSION = re.compile(r'[0-9]+(?:[.-][0-9]+)+')
 BINDATA = re.compile(r'(?P<archive>[A-Za-z0-9_]+)_BINDATA_LABEL_(?P<label>[A-Za-z0-9_]+)_data')
 LEGACY_UCODE = re.compile(r'(?:^|_)(?:ucode|firmware)(?:_|$)', re.I)
-FIRMWARE_EXTENSIONS = {'.bin', '.fw', '.ucode', '.rom'}
+FIRMWARE_EXTENSIONS = {'.fw', '.ucode', '.rom'}
+FIRMWARE_BINARY = re.compile(
+    r'(?:gsp|ucodes?|bootloader|booter|falcon|pmu|sec2|fecs|gpccs|acr|fmc|scrubber)(?:[_.0-9-].*)?\.bin',
+    re.I,
+)
+PGRAPH_LABELS = ('fuc409d', 'fuc409c', 'fuc41ad', 'fuc41ac')
+LEGACY_VP_VERSIONS = {'319.17', '319.23', '319.32', '325.08', '325.15', '340.32', '340.108'}
+LEGACY_VP_SOURCE = (
+    'https://raw.githubusercontent.com/envytools/firmware/'
+    'a0b9f9be0efad90cc84b8b2eaf587c3d7d350ea9/extract_firmware.py'
+)
+LEGACY_VP_SHA256 = 'b684b37b69a78f58fb3a6cf73684698a65927e701adedbae736ddbb0d1768ea7'
 LICENSE_NAMES = {'license', 'license.txt', 'copying', 'copyright'}
 REDISTRIBUTION = 'distribute the software provided for use with operating system kernels'
 CURL = ['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '2',
@@ -58,18 +72,15 @@ def catalog(selection, shards):
         ]
         if not available:
             raise ValueError(f'Empty NVIDIA version index for {arch}')
-        requested = available
-        if selection == 'latest':
-            requested = [max(available, key=version_key)]
-        elif selection != 'all':
-            requested = [version for version in available if version in selection.split()]
-        for version in requested:
+        for version in available:
             versions.setdefault(version, []).append(arch)
-    if selection not in ('all', 'latest') and set(selection.split()) != versions.keys():
-        raise ValueError(f'Unknown NVIDIA versions: {", ".join(set(selection.split()) - versions.keys())}')
-    entries = [{'version': v, 'arches': versions[v]} for v in sorted(versions, key=version_key, reverse=True)]
+    newest = max(versions, key=version_key)
+    requested = versions.keys() if selection == 'all' else {newest} if selection == 'latest' else set(selection.split())
+    if unknown := requested - versions.keys():
+        raise ValueError(f'Unknown NVIDIA versions: {", ".join(sorted(unknown))}')
+    entries = [{'version': v, 'arches': versions[v]} for v in sorted(requested, key=version_key, reverse=True)]
     buckets = [entries[i::shards] for i in range(shards)]
-    return entries, [i for i, bucket in enumerate(buckets) if bucket]
+    return entries, [i for i, bucket in enumerate(buckets) if bucket], newest
 
 
 def installer(arch, version):
@@ -92,6 +103,8 @@ def installer(arch, version):
         if package + suffix in names:
             return {'url': urljoin(directory, package), 'checksum_url': urljoin(directory, package + suffix),
                     'checksum_algorithm': algo}
+    if package.endswith('.run'):
+        return {'url': urljoin(directory, package), 'checksum_algorithm': 'makeself'}
     raise ValueError(f'NVIDIA did not list a checksum for {directory}{package}')
 
 
@@ -101,34 +114,41 @@ def digest(path, algorithm='sha256'):
 
 
 def obtain(source, work, cache):
-    expected = subprocess.check_output([*CURL, '--max-time', '35', source['checksum_url']], text=True).split()[0]
     algorithm = source['checksum_algorithm']
-    size = hashlib.new(algorithm).digest_size * 2
-    if not re.fullmatch(f'[0-9a-fA-F]{{{size}}}', expected):
-        raise ValueError(f'Invalid NVIDIA {algorithm} checksum for {source["url"]}')
     filename = source['url'].rsplit('/', 1)[-1]
     path = (cache / filename).resolve() if cache else work / filename
     if not path.exists():
         subprocess.run([*CURL, '--max-time', '420', source['url'], '-o', str(path)], check=True)
+    if algorithm == 'makeself':
+        run_installer(path, work, work / 'check.log', '--check')
+        source['sha256'] = digest(path)
+        return path
+    expected = subprocess.check_output([*CURL, '--max-time', '35', source['checksum_url']], text=True).split()[0]
+    size = hashlib.new(algorithm).digest_size * 2
+    if not re.fullmatch(f'[0-9a-fA-F]{{{size}}}', expected):
+        raise ValueError(f'Invalid NVIDIA {algorithm} checksum for {source["url"]}')
     if digest(path, algorithm) != expected.lower():
         raise ValueError(f'NVIDIA {algorithm} checksum mismatch for {path}')
     source.update(expected_checksum=expected.lower(), sha256=expected.lower() if algorithm == 'sha256' else digest(path))
     return path
 
 
-def unpack(source, target, log):
+def run_installer(source, work, log, *args):
     with log.open('wb') as output:
-        if source.name.endswith('.run'):
-            command = ['sh', str(source), '--extract-only', '--target', str(target)]
-        else:
-            target.mkdir()
-            command = ['bsdtar', '-xf', str(source), '-C', str(target)]
         result = subprocess.run(
-            command, cwd=target.parent, stdout=output, stderr=subprocess.STDOUT,
-            env={'PATH': os.environ['PATH'], 'HOME': str(target.parent), 'LANG': 'C'},
+            ['sh', str(source), *args], cwd=work, stdout=output, stderr=subprocess.STDOUT,
+            env={'PATH': os.environ['PATH'], 'HOME': str(work), 'LANG': 'C'},
         )
     if result.returncode:
-        raise RuntimeError(f'Extraction failed for {source.name}: {log.read_text(errors="replace")[-2500:]}')
+        raise RuntimeError(f'{source.name} {args[0]} failed: {log.read_text(errors="replace")[-2500:]}')
+
+
+def unpack(source, target, log):
+    if source.name.endswith('.run'):
+        run_installer(source, target.parent, log, '--extract-only', '--target', str(target))
+    else:
+        target.mkdir()
+        subprocess.run(['bsdtar', '-xf', str(source), '-C', str(target)], check=True)
 
 
 def embedded(object_file):
@@ -161,7 +181,36 @@ def embedded(object_file):
             yield path, name, data
 
 
-def collect(root, stage):
+def legacy_pgraph(object_file):
+    # Legacy PGRAPH gzip tables are documented by envytools/firmware's extractor.
+    # Keep the exact bytes, and use archive offsets since GPU order varies by version.
+    with object_file.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for candidate in re.finditer(b'\x1f\x8b\x08', data):
+            offset = candidate.start()
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                image = decoder.decompress(data[offset:offset + 1024 * 1024], 1024 * 1024)
+            except zlib.error:
+                continue
+            if not decoder.eof or len(image) < 8:
+                continue
+            magic, count = struct.unpack_from('<II', image)
+            if magic or not 1 <= count <= len(PGRAPH_LABELS):
+                continue
+            header = 8 + count * 12
+            if len(image) < header:
+                continue
+            entries = list(struct.iter_unpack('<III', image[8:header]))
+            if len({i for i, _, _ in entries}) != count or any(
+                i >= len(PGRAPH_LABELS) or not size or start < header or start + size > len(image)
+                for i, size, start in entries
+            ):
+                continue
+            for index, size, start in entries:
+                yield f'legacy-pgraph/{offset:x}/{PGRAPH_LABELS[index]}', offset, image[start:start + size]
+
+
+def collect(root, stage, major):
     records = []
     grants = []
     for item in sorted(root.rglob('*')):
@@ -174,7 +223,8 @@ def collect(root, stage):
             text = ' '.join(item.read_text(errors='replace').lower().split())
             if REDISTRIBUTION in text and 'binary files thereof are not modified' in text:
                 grants.append(relative.as_posix())
-        elif 'firmware' in relative.parts[:-1] or item.suffix.lower() in FIRMWARE_EXTENSIONS:
+        elif ('firmware' in relative.parts[:-1] or item.suffix.lower() in FIRMWARE_EXTENSIONS
+              or FIRMWARE_BINARY.fullmatch(name)):
             kind, base = 'standalone', 'files'
         else:
             if name not in {'nv-kernel.o_binary', 'nvidia.ko', 'nv-kernel.o'}:
@@ -191,6 +241,14 @@ def collect(root, stage):
                 records.append({'path': destination.relative_to(stage).as_posix(), 'type': 'embedded',
                                 'source_path': relative.as_posix(), 'symbol': symbol,
                                 'size': len(data), 'sha256': checksum})
+            if major < 515 and item.stat().st_size:
+                for path, offset, data in legacy_pgraph(item):
+                    destination = stage / 'embedded' / relative / f'{path}.bin'
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(data)
+                    records.append({'path': destination.relative_to(stage).as_posix(), 'type': 'embedded',
+                                    'source_path': relative.as_posix(), 'archive_offset': offset,
+                                    'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
             continue
         destination = stage / base / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +256,40 @@ def collect(root, stage):
         records.append({'path': destination.relative_to(stage).as_posix(), 'type': kind,
                         'source_path': relative.as_posix(), 'size': item.stat().st_size, 'sha256': digest(destination)})
     return records, grants
+
+
+def collect_legacy_video(root, stage, arch, version):
+    kernel = Path('kernel/nv-kernel.o')
+    userspace = Path(f'libnvcuvid.so.{version}')
+    if arch not in ('x86', 'x86_64') or version not in LEGACY_VP_VERSIONS:
+        return []
+    if not all((root / item).is_file() for item in (kernel, userspace)):
+        return []
+    work = root.parent / 'legacy-video'
+    work.mkdir()
+    (work / f'NVIDIA-Linux-{arch}-{version}').symlink_to(root, target_is_directory=True)
+    extractor = work / 'extract_firmware.py'
+    subprocess.run([*CURL, '--max-time', '35', LEGACY_VP_SOURCE, '-o', str(extractor)], check=True)
+    if digest(extractor) != LEGACY_VP_SHA256:
+        raise ValueError('envytools extractor checksum mismatch')
+    subprocess.run(
+        ['python3', str(extractor)], cwd=work, check=True,
+        env={'PATH': os.environ['PATH'], 'HOME': str(work), 'LANG': 'C'},
+    )
+    records = []
+    for item in sorted(work.iterdir()):
+        # The extractor also emits aliases and repadded PGRAPH entries.
+        # PGRAPH entries are collected separately without changing their bytes.
+        if (not item.is_file() or item.is_symlink()
+                or not re.fullmatch(r'nv[0-9a-f]+_(?:bsp|vp|ppp)(?:-[a-z0-9_-]+)?', item.name)):
+            continue
+        destination = stage / 'embedded' / 'legacy-video' / f'{item.name}.bin'
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item, destination)
+        records.append({'path': destination.relative_to(stage).as_posix(), 'type': 'embedded',
+                        'source_paths': [kernel.as_posix(), userspace.as_posix()],
+                        'extractor': LEGACY_VP_SOURCE, 'size': item.stat().st_size, 'sha256': digest(destination)})
+    return records
 
 
 def bundle(arch, version, output, cache):
@@ -216,7 +308,8 @@ def bundle(arch, version, output, cache):
             unpack(package, work / 'driver', work / 'extract.log')
             stage = work / 'stage'
             stage.mkdir()
-            records, grants = collect(work / 'driver', stage)
+            records, grants = collect(work / 'driver', stage, version_key(version)[0])
+            records.extend(collect_legacy_video(work / 'driver', stage, arch, version))
             result.update(files=records, redistribution_notices=grants)
             if not any(record['type'] != 'license' for record in records):
                 result['status'] = 'no-firmware-found'
@@ -257,7 +350,7 @@ def main():
     if args.action == 'catalog':
         if not 1 <= args.shards <= 256:
             parser.error('--shards must be between 1 and 256')
-        entries, shards = catalog(args.selection, args.shards)
+        entries, shards, newest = catalog(args.selection, args.shards)
         args.directory.mkdir(parents=True, exist_ok=True)
         (args.directory / 'catalog.json').write_text(json.dumps(entries, indent=2) + '\n')
         for shard in shards:
@@ -266,6 +359,7 @@ def main():
         if github_output := os.environ.get('GITHUB_OUTPUT'):
             with open(github_output, 'a') as stream:
                 print(f'shards={json.dumps(shards, separators=(",", ":"))}', file=stream)
+                print(f'newest={newest}', file=stream)
         return
     if not VERSION.fullmatch(args.version):
         parser.error('invalid NVIDIA version')

@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.discover.outputs.shards }}
+      newest: ${{ steps.discover.outputs.newest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHARD: ${{ matrix.shard }}
+          NEWEST_VERSION: ${{ needs.catalog.outputs.newest }}
           PYTHONUNBUFFERED: '1'
         run: /usr/bin/python3 tools/publish.py "catalog/$SHARD.json" report
       - uses: actions/upload-artifact@v7

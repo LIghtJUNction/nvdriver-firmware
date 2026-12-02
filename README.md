@@ -22,14 +22,18 @@ firmware and bindata symbols from the driver objects, and `licenses/` for
 license notices. Paths under `files/` follow the installer layout. Embedded
 paths identify the source object, archive and label. Their bytes are stored
 as found in the ELF symbol, including any original compression.
+Recognizable legacy PGRAPH archives also include their extracted entries,
+indexed by offset in the source object. The pinned envytools extractor adds
+identified video microcode for its tested legacy versions.
 
 ## Workflow
 
 Run **Publish NVIDIA Linux firmware** with `versions=all` to cover the full
-official catalog, `latest` to process the latest indexed version per
-architecture, or a space-separated list for specific versions.
-The scheduled run uses `latest`. The workflow verifies each original
-installer against NVIDIA's published checksum. Each job uploads a JSON
+official catalog, `latest` to process the newest indexed release across
+its available architectures, or a space-separated list for specific versions.
+The scheduled run uses `latest`. The workflow verifies the installers against
+NVIDIA's published checksums or the self-extracting installer's embedded check.
+Each job uploads a JSON
 inventory that records missing installers, versions with no identifiable
 firmware, extraction failures, and packages whose redistribution terms
 could not be confirmed. Installer catalogs can contain legacy packages
