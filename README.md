@@ -1,25 +1,44 @@
-# nvdriver firmware
+# NVIDIA Linux firmware
 
-Versioned GSP firmware archives for [nvdriver](https://github.com/LIghtJUNction/nvdriver).
-Each version has separate archives for the original NVIDIA GSP image and its
-companion microcodes for GA10x and TU10x. Each archive includes the NVIDIA
-license and a separate SHA-256 checksum.
+Firmware archives for [nvdriver](https://github.com/LIghtJUNction/nvdriver).
+The catalog is discovered from NVIDIA's official Linux driver indexes for
+[x86_64](https://download.nvidia.com/XFree86/Linux-x86_64/),
+[aarch64](https://download.nvidia.com/XFree86/Linux-aarch64/), and
+[x86](https://download.nvidia.com/XFree86/Linux-x86/).
 
-The daily workflow checks the Arch Linux Archive for a new `nvidia-utils`
-firmware version. It verifies the Arch package signature before extracting files
-and publishes missing assets under the matching version tag. A driver package
-should pin the same release version for both archives and verify their checksums.
+## Release format
 
-The [R580 AUR release](https://github.com/LIghtJUNction/nvdriver-firmware/releases/tag/v580.178.04-aur)
-combines the `580.178.04` GSP images and boot microcode into a single archive.
-Run **Publish R580 firmware for AUR** to build it from the pinned NVIDIA packages.
-The archive contains the extracted firmware and its license notices.
+Each driver version uses tag `v<VERSION>`. Every architecture follows the
+same naming scheme:
 
-The firmware remains subject to the NVIDIA Driver License Agreement included in
-each archive. The packaging scripts are available under 0BSD.
+| Asset | Contents |
+| --- | --- |
+| `nvidia-linux-<arch>-<version>-firmware.tar.zst` | Firmware, license notices and `manifest.json` |
+| `nvidia-linux-<arch>-<version>-firmware.tar.zst.sha256` | Archive checksum |
+| `nvidia-linux-<arch>-<version>-firmware.json` | Source URL, verification checksum, file inventory and individual SHA-256 hashes |
 
-The separate AD10x SEC2 scrubber release is produced by
-`tools/bundle-ada-scrubber.py VERSION GENERATED_SOURCE OUTPUT`. Use
-`g_bindata_ksec2GetBinArchiveSecurescrubUcode_AD10X.c` from the matching tag
-of NVIDIA's open kernel modules. The archive includes the original production
-firmware, signing records, source checksum, and NVIDIA MIT license.
+The archive uses `files/` for standalone firmware, `embedded/` for named
+firmware and bindata symbols from the driver objects, and `licenses/` for
+license notices. Paths under `files/` follow the installer layout. Embedded
+paths identify the source object, archive and label. Their bytes are stored
+as found in the ELF symbol, including any original compression.
+
+## Workflow
+
+Run **Publish NVIDIA Linux firmware** with `versions=all` to cover the full
+official catalog, `latest` to process the latest indexed version per
+architecture, or a space-separated list for specific versions.
+The scheduled run uses `latest`. The workflow verifies each original
+installer against NVIDIA's published checksum. Each job uploads a JSON
+inventory that records missing installers, versions with no identifiable
+firmware, extraction failures, and packages whose redistribution terms
+could not be confirmed. Installer catalogs can contain legacy packages
+with no standalone firmware and stripped driver objects whose embedded
+firmware has no symbol to identify it.
+
+The firmware is subject to the NVIDIA terms included in the archive.
+The packaging scripts are available under 0BSD.
+
+Existing [legacy releases](https://github.com/LIghtJUNction/nvdriver-firmware/releases)
+retain their URLs, including the
+[580.178.04 AUR bundle](https://github.com/LIghtJUNction/nvdriver-firmware/releases/tag/v580.178.04-aur).

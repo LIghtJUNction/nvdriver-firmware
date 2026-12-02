@@ -1,8 +1,6 @@
-name: Mirror NVIDIA GSP firmware
+name: Mirror legacy NVIDIA GSP split archives
 
 on:
-  schedule:
-    - cron: '37 4 * * *'
   workflow_dispatch:
 
 permissions:
