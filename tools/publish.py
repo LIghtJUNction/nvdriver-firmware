@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: 0BSD
-"""Publish one shard of the NVIDIA firmware catalog to GitHub Releases."""
+"""Publish complete versions from one shard of the NVIDIA firmware catalog."""
 
 from collections import Counter
 import json
@@ -12,7 +12,7 @@ import tempfile
 
 from elftools.common.exceptions import ELFError
 
-from firmware import bundle, digest
+from firmware import bundle
 
 
 def release_assets(repo, tag):
@@ -22,62 +22,67 @@ def release_assets(repo, tag):
         if '(HTTP 404)' in result.stderr:
             return None
         raise RuntimeError(result.stderr.strip())
-    return {asset['name']: asset.get('digest') for asset in json.loads(result.stdout)['assets']}
+    return {asset['name'] for asset in json.loads(result.stdout)['assets']}
 
 
-def publish(repo, tag, version, out, names, existing):
-    paths = []
-    digests = {}
-    for name in names:
-        path = out / name
-        digests[name] = f'sha256:{digest(path)}'
-        if existing is not None and name in existing:
-            if existing[name] != digests[name]:
-                raise ValueError(f'Published asset differs from this build: {tag}/{name}')
-        else:
-            paths.append(str(path))
-    title = f'NVIDIA Linux firmware {version}'
+def manifest_name(arch, version):
+    return f'nvidia-linux-{arch}-{version}-firmware.json'
+
+
+def create_release(repo, tag, version, files):
     latest = version == os.environ.get('NEWEST_VERSION')
-    if existing is None:
-        subprocess.run(['gh', 'release', 'create', tag, *paths, '--repo', repo, '--title', title,
-                        '--target', os.environ['GITHUB_SHA'], f'--latest={str(latest).lower()}',
-                        '--notes', 'Firmware from NVIDIA Linux installers. Use the architecture-specific manifest and SHA-256 checksum.'],
-                       check=True)
-    elif paths:
-        subprocess.run(['gh', 'release', 'upload', tag, *paths, '--repo', repo], check=True)
-        args = ['gh', 'release', 'edit', tag, '--repo', repo, '--title', title]
-        if latest:
-            args.append('--latest')
-        subprocess.run(args, check=True)
-    return {**(existing or {}), **digests}
+    subprocess.run(
+        ['gh', 'release', 'create', tag, *map(str, files), '--repo', repo,
+         '--title', f'NVIDIA Linux firmware {version}',
+         '--target', os.environ['GITHUB_SHA'], f'--latest={str(latest).lower()}',
+         '--notes', 'Firmware from NVIDIA Linux installers. Verify the SHA-256 checksum and see the architecture-specific manifest.'],
+        check=True,
+    )
 
 
 def process(entry, repo, report):
     version = entry['version']
-    tag = f'v{version}'
-    counts = Counter()
-    existing = None
-    for arch in entry['arches']:
-        stem = f'nvidia-linux-{arch}-{version}-firmware'
-        manifests = f'{stem}.json'
-        names = [f'{stem}.tar.zst', f'{stem}.tar.zst.sha256', manifests]
+    arches = entry['arches']
+    tag = f'linux-v{version}'
+    results = {}
+    with tempfile.TemporaryDirectory() as temp:
+        output = Path(temp)
         try:
-            if existing is None:
-                existing = release_assets(repo, tag)
-            if existing and all(name in existing for name in names):
-                result = {'version': version, 'architecture': arch, 'status': 'already-published'}
-                print(f'{arch} {version}: already published', flush=True)
+            previous = release_assets(repo, tag)
+            if previous is not None:
+                missing = {manifest_name(arch, version) for arch in arches} - previous
+                if missing:
+                    raise ValueError(f'Immutable release {tag} is missing manifests: {", ".join(sorted(missing))}')
+                for arch in arches:
+                    results[arch] = {'status': 'already-published'}
+                print(f'{version}: complete release already exists', flush=True)
             else:
-                with tempfile.TemporaryDirectory() as temp:
-                    path = Path(temp)
-                    result = bundle(arch, version, path, None)
-                    if result['status'] == 'ready':
-                        existing = publish(repo, tag, version, path, names, existing)
-                        result['status'] = 'published'
-        except (OSError, ValueError, RuntimeError, ELFError, subprocess.CalledProcessError) as error:
-            result = {'version': version, 'architecture': arch, 'status': 'failed', 'error': str(error)}
-            print(f'{arch} {version}: {error}', file=sys.stderr, flush=True)
-        (report / manifests).write_text(json.dumps(result, indent=2) + '\n')
+                for arch in arches:
+                    try:
+                        results[arch] = bundle(arch, version, output, None)
+                    except (OSError, ValueError, RuntimeError, ELFError, subprocess.CalledProcessError) as error:
+                        results[arch] = {'status': 'failed', 'error': str(error)}
+                        print(f'{version} {arch}: {error}', file=sys.stderr, flush=True)
+                statuses = {result['status'] for result in results.values()}
+                if 'ready' in statuses:
+                    if 'failed' in statuses:
+                        for result in results.values():
+                            if result['status'] == 'ready':
+                                result['status'] = 'waiting-for-other-architectures'
+                    else:
+                        create_release(repo, tag, version, sorted(output.iterdir()))
+                        for result in results.values():
+                            if result['status'] == 'ready':
+                                result['status'] = 'published'
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            print(f'{version}: {error}', file=sys.stderr, flush=True)
+            for arch in arches:
+                results.setdefault(arch, {}).update(status='failed', error=str(error))
+
+    counts = Counter()
+    for arch, result in results.items():
+        result.update(version=version, architecture=arch)
+        (report / manifest_name(arch, version)).write_text(json.dumps(result, indent=2) + '\n')
         counts[result['status']] += 1
     return counts
 

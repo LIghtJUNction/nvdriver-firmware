@@ -8,8 +8,9 @@ The catalog is discovered from NVIDIA's official Linux driver indexes for
 
 ## Release format
 
-Each driver version uses tag `v<VERSION>`. Every architecture follows the
-same naming scheme:
+Each driver version uses tag `linux-v<VERSION>`. The workflow builds all
+architectures for a version before publishing its immutable release. Every
+architecture follows the same naming scheme:
 
 | Asset | Contents |
 | --- | --- |
