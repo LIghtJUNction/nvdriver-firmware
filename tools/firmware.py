@@ -37,7 +37,10 @@ LEGACY_VP_SOURCE = (
 )
 LEGACY_VP_SHA256 = 'b684b37b69a78f58fb3a6cf73684698a65927e701adedbae736ddbb0d1768ea7'
 LICENSE_NAMES = {'license', 'license.txt', 'copying', 'copyright'}
-REDISTRIBUTION = 'distribute the software provided for use with operating system kernels'
+REDISTRIBUTION = (
+    'distribute the software provided for use with operating system kernels',
+    'distribute the software provided for use with operating systems distributed under the terms of an osi-approved open source license',
+)
 CURL = ['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '2',
         '--connect-timeout', '15', '--proto', '=https', '--proto-redir', '=https']
 
@@ -221,7 +224,7 @@ def collect(root, stage, major):
         if name in LICENSE_NAMES:
             kind, base = 'license', 'licenses'
             text = ' '.join(item.read_text(errors='replace').lower().split())
-            if REDISTRIBUTION in text and 'binary files thereof are not modified' in text:
+            if any(grant in text for grant in REDISTRIBUTION) and 'binary files thereof are not modified' in text:
                 grants.append(relative.as_posix())
         elif ('firmware' in relative.parts[:-1] or item.suffix.lower() in FIRMWARE_EXTENSIONS
               or FIRMWARE_BINARY.fullmatch(name)):
